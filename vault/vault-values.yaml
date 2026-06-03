@@ -1,0 +1,25 @@
+# HashiCorp Vault Helm values - Author: Vignesh V
+server:
+  ha:
+    enabled: true
+    replicas: 3
+    raft:
+      enabled: true
+  dataStorage:
+    enabled: true
+    size: 10Gi
+    storageClass: gp2
+
+  affinity: |
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: vault
+          topologyKey: kubernetes.io/hostname
+
+injector:
+  enabled: true    # Vault Agent Injector for sidecar secret injection
+
+ui:
+  enabled: true

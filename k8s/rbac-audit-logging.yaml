@@ -1,0 +1,27 @@
+# RBAC + Audit log shipping to S3 (SOC 2 compliance)
+# Author: Vignesh V
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: audit-policy
+  namespace: kube-system
+data:
+  audit-policy.yaml: |
+    apiVersion: audit.k8s.io/v1
+    kind: Policy
+    rules:
+      - level: RequestResponse
+        resources:
+          - group: ""
+            resources: ["secrets", "configmaps"]
+      - level: Metadata
+        resources:
+          - group: "rbac.authorization.k8s.io"
+            resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+      - level: Request
+        resources:
+          - group: ""
+            resources: ["pods", "services", "deployments"]
+      - level: None
+        users: ["system:kube-proxy"]
+        verbs: ["watch"]

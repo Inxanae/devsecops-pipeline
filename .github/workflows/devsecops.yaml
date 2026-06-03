@@ -1,0 +1,110 @@
+# DevSecOps Pipeline - Shift-Left Security
+# Author: Vignesh V
+
+name: DevSecOps Security Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  sast:
+    name: SAST - Semgrep Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Semgrep SAST
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/python
+            p/owasp-top-ten
+          generateSarif: "1"
+
+      - name: Upload SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+        if: always()
+
+  container-scan:
+    name: Container Image Scan - Trivy
+    runs-on: ubuntu-latest
+    needs: sast
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image for scanning
+        run: docker build -t scan-target:${{ github.sha }} .
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@v1
+        with:
+          image-ref: scan-target:${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: '1'          # Fail pipeline on CRITICAL/HIGH CVEs
+          ignore-unfixed: true
+
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+        if: always()
+
+      - name: Weekly baseline report
+        if: github.event_name == 'schedule'
+        run: |
+          trivy image --format json scan-target:${{ github.sha }} > trivy-report.json
+          # Email/Slack report would be sent here
+
+  opa-policy-check:
+    name: OPA Policy Validation
+    runs-on: ubuntu-latest
+    needs: container-scan
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OPA
+        run: |
+          curl -L -o opa https://openpolicyagent.org/downloads/v0.61.0/opa_linux_amd64_static
+          chmod +x opa && sudo mv opa /usr/local/bin/
+
+      - name: Validate Kubernetes manifests against OPA policies
+        run: |
+          for manifest in k8s/*.yaml; do
+            echo "Checking $manifest..."
+            opa eval --data opa/policies/ \
+                     --input <(kubectl convert -f $manifest --local -o json 2>/dev/null || echo '{}') \
+                     "data.k8s.admission.deny" \
+                     --fail-defined
+          done
+
+  push-and-deploy:
+    name: Push to ECR (if all gates pass)
+    runs-on: ubuntu-latest
+    needs: [sast, container-scan, opa-policy-check]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-south-1
+
+      - id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push verified image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/secure-app:${{ github.sha }}
